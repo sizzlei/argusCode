@@ -145,3 +145,47 @@ db.discount.find({});
 `,
   );
 });
+
+test('$truncated log string: cut-off command is restored and marked', () => {
+  const inner =
+    `{"update":"product_tags","update":"product_tags","ordered":false,"$db":"shop","lsid":{"id":BinData(4, 'zzHDGjA1RuyVek2hN7vCgw==')},` +
+    `"updates":[{"q":{"_id":"1000000001"},"u":{"$set":{"category":{"productNo":NumberLong('1000000001'),` +
+    `"tags":[{"code":"239","name":"가을 세일","level":1},{"code":"238","name":"겨울 세일","flags":{"m...`;
+  const r = convertCommands(JSON.stringify({ $truncated: inner }));
+  assert.equal(r.converted, 1);
+  assert.match(r.text, /^use shop\n\/\/ ⚠ 로그에서 잘린 명령/);
+  assert.match(r.text, /db\.product_tags\.updateOne\(/);
+  assert.match(r.text, /\{ _id: '1000000001' \}/);
+  assert.match(r.text, /productNo: 1000000001/);
+  assert.match(r.text, /flags: \{ __TRUNCATED__ \}/);
+  assert.doesNotMatch(r.text, /lsid|BinData/);
+});
+
+test('$truncated inside a profiler entry; shell-style string with bare keys', () => {
+  const entry = {
+    op: 'query',
+    ns: 'shop.orders',
+    command: {
+      $truncated:
+        "{ find: \"orders\", filter: { _id: ObjectId('5f1d7f0c2b8e4a3d9c1b2a3f'), createdAt: { $gte: new Date(1700000000000) }, " +
+        'memo: /^abc/i, amount: NumberDecimal("12.50"), ts: Timestamp(1700000000, 3) }, limit: 5 }',
+    },
+    millis: 1200,
+  };
+  const r = convertCommands(JSON.stringify(entry));
+  assert.equal(r.converted, 1);
+  assert.match(r.text, /^use shop\n\/\/ 1200 ms\n\/\/ 로그에서 문자열로 기록된 명령/);
+  assert.match(
+    r.text,
+    /db\.orders\.find\(\{\s*_id: ObjectId\('5f1d7f0c2b8e4a3d9c1b2a3f'\),\s*createdAt: \{ \$gte: ISODate\('2023-11-14T22:13:20\.000Z'\) \},\s*memo: \/\^abc\/i,\s*amount: Decimal128\('12\.50'\),\s*ts: Timestamp\(\{ t: 1700000000, i: 3 \}\)\s*\}\)\.limit\(5\);/,
+  );
+});
+
+test('$truncated cut inside a string value and a constructor', () => {
+  const r1 = convertCommands(JSON.stringify({ $truncated: `{"find":"logs","filter":{"msg":"time out wh...` }));
+  assert.match(r1.text, /msg: 'time out wh' \+ __TRUNCATED__/);
+  const r2 = convertCommands(JSON.stringify({ $truncated: `{"find":"logs","filter":{"_id":ObjectId('5f1d7f...` }));
+  assert.match(r2.text, /_id: ObjectId\('5f1d7f' \+ __TRUNCATED__\) \}/);
+  const r3 = convertCommands(JSON.stringify({ $truncated: `{"find":"logs","filter":{"n":NumberLong(` }));
+  assert.match(r3.text, /n: NumberLong\(__TRUNCATED__\)/);
+});

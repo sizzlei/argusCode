@@ -105,8 +105,26 @@ function ejson(o: Obj): string | null {
   return null;
 }
 
+/** Shell source kept as-is (values parsed from a truncated log string). */
+class Raw {
+  readonly code: string;
+  constructor(code: string) {
+    this.code = code;
+  }
+}
+/** Where a truncated log string was cut off. */
+const CUT = Symbol('cut');
+const CUT_KEY = '\u0000cut';
+/**
+ * Printed at the cut: an undefined name, so running the statement fails with a
+ * ReferenceError before anything is sent instead of writing half a document.
+ */
+export const CUT_MARK = '__TRUNCATED__';
+
 /** JavaScript (mongosh) source for a value, on one line. */
 export function toShell(v: unknown): string {
+  if (v === CUT) return CUT_MARK;
+  if (v instanceof Raw) return v.code;
   if (v === null) return 'null';
   if (v === undefined) return 'undefined';
   if (typeof v === 'string') return quote(v);
@@ -117,7 +135,7 @@ export function toShell(v: unknown): string {
     if (e != null) return e;
     const entries = Object.entries(v);
     if (!entries.length) return '{}';
-    return `{ ${entries.map(([k, x]) => `${key(k)}: ${toShell(x)}`).join(', ')} }`;
+    return `{ ${entries.map(([k, x]) => (k === CUT_KEY ? CUT_MARK : `${key(k)}: ${toShell(x)}`)).join(', ')} }`;
   }
   return String(v);
 }
@@ -264,10 +282,260 @@ function clean(cmd: Obj): Obj {
   return o;
 }
 
+// ---- truncated log strings ------------------------------------------------------------
+
+/**
+ * Parses the string MongoDB / DocumentDB keep for oversized commands
+ * ({"$truncated": "{\"update\":…, \"lsid\":{\"id\":BinData(4, '…')} … \"m..."}):
+ * shell-style JSON (quoted or bare keys, ObjectId(…), NumberLong(…), BinData(…) …)
+ * that may end in the middle of anything. Containers left open are closed and
+ * the cut is marked with CUT so the result is visibly incomplete.
+ */
+export function parseTruncated(src: string): { cmd: Obj; cut: boolean } | null {
+  let s = src.trim();
+  let cut = false;
+  if (/\.\.\.\s*$/.test(s)) {
+    s = s.replace(/\.\.\.\s*$/, '');
+    cut = true;
+  }
+  let i = 0;
+  const eof = () => i >= s.length;
+  const ws = () => {
+    while (i < s.length && /\s/.test(s[i])) i++;
+  };
+  const markCut = () => {
+    cut = true;
+    return CUT;
+  };
+
+  const str = (): { v: string; done: boolean } => {
+    const q = s[i++];
+    let v = '';
+    while (i < s.length) {
+      const c = s[i++];
+      if (c === q) return { v, done: true };
+      if (c === '\\') {
+        if (i >= s.length) break;
+        const e = s[i++];
+        if (e === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i, i + 4))) {
+          v += String.fromCharCode(parseInt(s.slice(i, i + 4), 16));
+          i += 4;
+        } else v += ({ n: '\n', t: '\t', r: '\r', b: '\b', f: '\f' } as Record<string, string>)[e] ?? e;
+      } else v += c;
+    }
+    cut = true;
+    return { v, done: false };
+  };
+
+  const value = (): unknown => {
+    ws();
+    if (eof()) return markCut();
+    const c = s[i];
+    if (c === '{') return object();
+    if (c === '[') return array();
+    if (c === '"' || c === "'") {
+      const r = str();
+      return r.done ? r.v : new Raw(`${quote(r.v)} + ${CUT_MARK}`);
+    }
+    if (c === '/') {
+      const m = /^\/((?:\\.|[^/\\\n])*)\/([a-z]*)/.exec(s.slice(i));
+      if (m) {
+        i += m[0].length;
+        return new Raw(m[0]);
+      }
+    }
+    const num = /^-?(?:\d+\.?\d*(?:[eE][+-]?\d+)?|\.\d+)/.exec(s.slice(i));
+    if (num) {
+      i += num[0].length;
+      return Number(num[0]);
+    }
+    const id = /^(?:new\s+)?[A-Za-z_$][\w$.]*/.exec(s.slice(i));
+    if (!id) {
+      i++; // unknown character: skip it
+      return value();
+    }
+    i += id[0].length;
+    const name = id[0].replace(/^new\s+/, '');
+    ws();
+    if (s[i] !== '(') {
+      if (name === 'true') return true;
+      if (name === 'false') return false;
+      if (name === 'null') return null;
+      if (name === 'undefined') return undefined;
+      // "Timestamp 1606…|1" (older toString format)
+      const ts = name === 'Timestamp' && /^(\d+)\|(\d+)/.exec(s.slice(i));
+      if (ts) {
+        i += ts[0].length;
+        return new Raw(`Timestamp({ t: ${ts[1]}, i: ${ts[2]} })`);
+      }
+      return eof() ? new Raw(`${name} ${CUT_MARK}`) : new Raw(name);
+    }
+    i++; // (
+    const args: unknown[] = [];
+    let closed = false;
+    for (;;) {
+      ws();
+      if (eof()) break;
+      if (s[i] === ')') {
+        i++;
+        closed = true;
+        break;
+      }
+      if (s[i] === ',') {
+        i++;
+        continue;
+      }
+      // BinData(0, 0a1b…) — bare hex payload
+      const hex = name === 'BinData' && args.length === 1 && /^[0-9a-fA-F]+(?=\s*\))/.exec(s.slice(i));
+      if (hex) {
+        i += hex[0].length;
+        args.push(btoa(hex[0].match(/../g)?.map((h) => String.fromCharCode(parseInt(h, 16))).join('') ?? ''));
+        continue;
+      }
+      args.push(value());
+    }
+    if (!closed) {
+      cut = true;
+      const shown = args.filter((a) => a !== CUT).map(toShell);
+      if (!shown.some((x) => x.includes(CUT_MARK))) shown.push(CUT_MARK);
+      return new Raw(`${name}(${shown.join(', ')})`);
+    }
+    return call(name, args);
+  };
+
+  const object = (): Obj => {
+    i++; // {
+    const o: Obj = {};
+    for (;;) {
+      ws();
+      if (eof()) {
+        o[CUT_KEY] = markCut();
+        return o;
+      }
+      if (s[i] === '}') {
+        i++;
+        return o;
+      }
+      if (s[i] === ',') {
+        i++;
+        continue;
+      }
+      let k: string;
+      if (s[i] === '"' || s[i] === "'") {
+        const r = str();
+        if (!r.done) {
+          o[CUT_KEY] = CUT;
+          return o;
+        }
+        k = r.v;
+      } else {
+        const m = /^[^\s:,{}[\]]+/.exec(s.slice(i));
+        if (!m) {
+          i++;
+          continue;
+        }
+        k = m[0];
+        i += k.length;
+        if (eof()) {
+          o[CUT_KEY] = markCut();
+          return o;
+        }
+      }
+      ws();
+      if (s[i] === ':') i++;
+      const v = value();
+      o[k] = v;
+      if (v === CUT) return o;
+      if (cut && eof()) return o;
+    }
+  };
+
+  const array = (): unknown[] => {
+    i++; // [
+    const a: unknown[] = [];
+    for (;;) {
+      ws();
+      if (eof()) {
+        a.push(markCut());
+        return a;
+      }
+      if (s[i] === ']') {
+        i++;
+        return a;
+      }
+      if (s[i] === ',') {
+        i++;
+        continue;
+      }
+      const v = value();
+      a.push(v);
+      if (v === CUT || (cut && eof())) return a;
+    }
+  };
+
+  ws();
+  if (s[i] !== '{') return null;
+  const cmd = object();
+  return Object.keys(cmd).length ? { cmd, cut } : null;
+}
+
+/** Shell constructor in a log string → a value toShell prints. */
+function call(name: string, a: unknown[]): unknown {
+  const str0 = a[0] == null ? '' : String(a[0]);
+  switch (name) {
+    case 'NumberLong': {
+      const n = Number(str0);
+      return Number.isSafeInteger(n) ? n : new Raw(`Long(${quote(str0)})`);
+    }
+    case 'NumberInt':
+    case 'Int32':
+      return Number(str0);
+    case 'NumberDecimal':
+    case 'Decimal128':
+      return new Raw(`Decimal128(${quote(str0)})`);
+    case 'ObjectId':
+    case 'ObjectID':
+      return new Raw(`ObjectId(${quote(str0)})`);
+    case 'ISODate':
+    case 'Date':
+      return new Raw(
+        typeof a[0] === 'number' ? `ISODate(${quote(new Date(a[0]).toISOString())})` : `ISODate(${quote(str0)})`,
+      );
+    case 'UUID':
+      return new Raw(`UUID(${quote(str0)})`);
+    case 'BinData': {
+      const sub = Number(a[0] ?? 0);
+      const b64 = String(a[1] ?? '');
+      const u = sub === 4 ? uuidFromBase64(b64) : null;
+      return new Raw(u ? `UUID(${quote(u)})` : `Binary.createFromBase64(${quote(b64)}, ${sub})`);
+    }
+    case 'Timestamp':
+      return new Raw(`Timestamp({ t: ${Number(a[0] ?? 0)}, i: ${Number(a[1] ?? 0)} })`);
+  }
+  return new Raw(`${name}(${a.map(toShell).join(', ')})`);
+}
+
 // ---- log entries ------------------------------------------------------------------------
 
 /** Unwraps profiler / slow-log entries; returns the command and a short note. */
 function unwrap(o: Obj): { cmd: Obj; note: string } | null {
+  // Commands too large for the log/profiler are kept as a cut-off string: { $truncated: "{ … }" }
+  for (const [holder, parent] of [
+    [o, o],
+    [o.command, o],
+    [isObj(o.attr) ? o.attr.command : undefined, o.attr],
+  ] as [unknown, Obj][]) {
+    if (isObj(holder) && typeof holder.$truncated === 'string') {
+      const t = parseTruncated(holder.$truncated);
+      if (!t) return null;
+      const cmd = withDb(t.cmd, parent.ns);
+      const warn = t.cut
+        ? `⚠ 로그에서 잘린 명령($truncated)입니다. 잘린 자리는 ${CUT_MARK}로 표시했고, 그대로 실행하면 오류가 나도록 했습니다. 뒤쪽 내용(옵션 포함)은 알 수 없습니다.`
+        : '로그에서 문자열로 기록된 명령($truncated)을 복원했습니다.';
+      const n = parent === o && holder === o ? '' : note(parent);
+      return { cmd, note: n ? `${n}\n// ${warn}` : warn };
+    }
+  }
   // MongoDB 4.4+ structured log: { t, s, c, msg: "Slow query", attr: { ns, command, durationMillis … } }
   if (isObj(o.attr) && isObj(o.attr.command)) return { cmd: withDb(o.attr.command, o.attr.ns), note: note(o.attr) };
   // DocumentDB profiler / MongoDB system.profile / currentOp: { op, ns, command, millis … }
