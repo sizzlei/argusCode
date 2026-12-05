@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="{{ site.lang | default: 'ko' }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% seo %}
+<link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+{% comment %} 모든 문서가 docs/ 바로 아래에 있어서 상대 경로를 씁니다. 하위 폴더에 문서를 두면 relative_url로 바꾸세요. {% endcomment %}
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+{% assign docs = site.pages | where_exp: "p", "p.nav_order != nil" | sort: "nav_order" %}
+<header class="top">
+  <div class="wrap row">
+    <div class="key"><a class="brand" href="./">ArgusCode</a></div>
+    <nav aria-label="주요 링크">
+      <a href="./">소개</a>
+      <a href="https://github.com/sizzlei/argusCode/releases/latest">내려받기</a>
+      <a href="https://github.com/sizzlei/argusCode">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<div class="docs">
+  <div class="wrap row">
+    <nav class="key docnav" aria-label="문서">
+      {% for p in docs %}<a href="{{ p.url | remove_first: '/' }}"{% if p.url == page.url %} aria-current="page"{% endif %}>{{ p.title }}</a>
+      {% endfor %}
+    </nav>
+    <main class="doc">
+      {{ content }}
+      {% assign prev = nil %}{% assign next = nil %}
+      {% for p in docs %}{% if p.url == page.url %}
+        {% unless forloop.first %}{% assign i = forloop.index0 | minus: 1 %}{% assign prev = docs[i] %}{% endunless %}
+        {% unless forloop.last %}{% assign next = docs[forloop.index] %}{% endunless %}
+      {% endif %}{% endfor %}
+      {% if prev or next %}
+      <nav class="docfoot" aria-label="이전, 다음 문서">
+        {% if prev %}<a href="{{ prev.url | remove_first: '/' }}"><small>이전</small>{{ prev.title }}</a>{% endif %}
+        {% if next %}<a class="next" href="{{ next.url | remove_first: '/' }}"><small>다음</small>{{ next.title }}</a>{% endif %}
+      </nav>
+      {% endif %}
+    </main>
+  </div>
+</div>
+
+<footer>
+  <div class="wrap row">
+    <div class="key">ArgusCode</div>
+    <div>
+      <div class="links">
+        <a href="./">소개</a>
+        <a href="https://github.com/sizzlei/argusCode">GitHub</a>
+        <a href="https://github.com/sizzlei/argusCode/issues">문의와 버그 신고</a>
+      </div>
+      MIT 라이선스. Go, Wails, CodeMirror 6로 만들었습니다.
+    </div>
+  </div>
+</footer>
+
+<script>
+// 제목 옆에 고정 링크(#)를 붙입니다.
+document.querySelectorAll('.doc h2[id], .doc h3[id], .doc h4[id]').forEach(function (h) {
+  var a = document.createElement('a');
+  a.className = 'anchor';
+  a.href = '#' + h.id;
+  a.textContent = '#';
+  a.setAttribute('aria-label', h.textContent + ' 고정 링크');
+  h.appendChild(a);
+});
+</script>
+</body>
+</html>

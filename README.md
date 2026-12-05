@@ -80,7 +80,7 @@
 
 문서 원본은 `docs/` 폴더입니다. 문서의 스크린샷은 `npm run screenshots`(frontend, Playwright 필요)로 다시 찍습니다 — 브라우저 모의 백엔드의 예시 파일로 앱을 띄워 `docs/assets/screenshots/`에 저장합니다. 저장소 Settings → Pages → *Deploy from a branch* · `main` · `/docs`로 게시합니다.
 
-소개 페이지(`docs/index.html`)는 테마를 쓰지 않는 독립 HTML이고, 나머지 문서는 Jekyll(just-the-docs)로 만들어집니다.
+소개 페이지(`docs/index.html`)는 독립 HTML이고, 나머지 문서(`.md`)는 Jekyll이 `docs/_layouts/default.html` 틀에 넣어 만듭니다. 테마는 쓰지 않으며 두 쪽 모두 `docs/assets/site.css`를 함께 씁니다. 왼쪽 문서 목록은 각 문서의 `nav_order` 순서입니다.
 
 ## 기능
 
