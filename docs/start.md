@@ -1,15 +1,16 @@
 ---
-title: 소개
+title: 시작하기
 nav_order: 1
 ---
 
-# ArgusCode
+# 시작하기
 
 DBA를 위한 가벼운 데스크톱 편집기입니다. SQL · Markdown · JSON · YAML · JavaScript(mongosh) · Shell 파일을 빠르게 열고, 실행계획과 데드락 기록을 읽고, DDL을 회사 규칙으로 검토합니다.
 {: .fs-5 .fw-300 }
 
 [최신 버전 내려받기](https://github.com/sizzlei/argusCode/releases/latest){: .btn .btn-primary .mr-2 }
-[DDL 규칙 작성 가이드](ddl-rules.html){: .btn }
+[DDL 규칙 작성 가이드](ddl-rules.html){: .btn .mr-2 }
+[소개 페이지](./){: .btn }
 
 ![ArgusCode 화면 — 폴더 트리, 분할 편집기, 폴더의 DDL에서 읽은 테이블 정보 호버](assets/screenshots/overview.png)
 
