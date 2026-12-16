@@ -266,6 +266,12 @@ export class Workbench {
   }
 
   layout() {
+    // 그룹을 닫으면 남은 flex 합이 1보다 작아질 수 있습니다(예: 0.47 + 1.53 에서 오른쪽을 닫음).
+    // 플렉스는 합이 1 미만이면 빈 공간을 그 비율만큼만 나눠 주므로, 그룹 하나가 창 일부만 차지합니다.
+    // 비율은 유지하고 합만 그룹 수에 맞춥니다. 세션에 저장된 예전 값도 restore() → layout() 에서 바로잡힙니다.
+    const flexSum = this.groups.reduce((s, g) => s + g.flex, 0);
+    if (flexSum > 0) for (const g of this.groups) g.flex = (g.flex / flexSum) * this.groups.length;
+    else for (const g of this.groups) g.flex = 1;
     this.container.replaceChildren();
     this.groups.forEach((g, i) => {
       if (i > 0) this.container.append(this.makeResizer(this.groups[i - 1], g));
@@ -1047,10 +1053,12 @@ export class Workbench {
 
   async restore(s: { groups: GroupSession[]; active: number }) {
     const valid = s.groups.filter((g) => g.tabs.length).slice(0, MAX_GROUPS);
+    // 저장된 비율은 그룹을 다 만든 뒤 한 번에 넣습니다. 중간 layout() 이 합을 맞추면 비율이 틀어집니다.
+    const flexes = new Map<Group, number>();
     for (let gi = 0; gi < valid.length; gi++) {
       const gs = valid[gi];
       const g = gi === 0 ? this.groups[0] : this.addGroup(this.groups.length);
-      g.flex = gs.flex || 1;
+      flexes.set(g, gs.flex || 1);
       if (gi > 0) this.layout();
       for (const p of gs.tabs) {
         const st = await api.Stat(p).catch(() => null);
@@ -1060,6 +1068,7 @@ export class Workbench {
       if (act) this.activate(act, false);
     }
     for (const g of [...this.groups]) if (!g.tabs.length && this.groups.length > 1) this.removeGroup(g);
+    for (const g of this.groups) g.flex = flexes.get(g) ?? 1;
     this.layout();
     const ag = this.groups[s.active] ?? this.groups[0];
     this.setActiveGroup(ag);
